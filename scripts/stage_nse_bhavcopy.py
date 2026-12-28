@@ -167,7 +167,7 @@ def clean_string_values(df):
     object_columns = df.select_dtypes(include="object").columns
 
     for column in object_columns:
-        df[column] = df[column].astype(str).str.strip()
+        df[column] = df[column].astype("string").str.strip()
 
     return df
 

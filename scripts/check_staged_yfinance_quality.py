@@ -283,6 +283,12 @@ def run_quality_checks(
         return issues
 
     staged_df = staged_df.copy()
+    if staged_df.empty:
+        return ["No staged Yahoo records"]
+    if not staged_df["trading_date"].astype("string").str.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}", na=False
+    ).all():
+        issues.append("Expected ISO trading dates")
 
     staged_df["nse_symbol"] = (
         staged_df["nse_symbol"]
@@ -320,6 +326,12 @@ def run_quality_checks(
         staged_df["volume"],
         errors="coerce",
     )
+
+    values = staged_df[PRICE_COLUMNS + ["volume"]]
+    if values.isin([float("inf"), -float("inf")]).any().any() or values.le(0).any().any():
+        issues.append("Prices and volume must be finite and positive when present")
+    if staged_df["volume"].dropna().mod(1).ne(0).any():
+        issues.append("Volume must be integral")
 
     print("\nDataset summary")
     print("Rows:", len(staged_df))
