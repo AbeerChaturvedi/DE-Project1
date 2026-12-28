@@ -10,11 +10,49 @@ python -m unittest discover -s tests -v
 python scripts/demo.py
 ```
 
-The demo uses a temporary directory and synthetic prices. No AWS account, provider login or private files are needed. It checks 100 symbol/date keys, compares all four reports byte for byte on replay, then exercises missing input and a close above the daily high. The 24 original tests are supplemented by nine staged NSE tests.
+The demo uses a temporary directory and synthetic prices. No AWS account, provider login or private files are needed. It checks 100 symbol/date keys, compares all four reports byte for byte on replay, then exercises missing input and a close above the daily high. The 24 original tests are supplemented by nine staged NSE tests, seven input tests and one snapshot test.
 
 The staged contract requires canonical uppercase symbols, ISO dates, EQ rows, finite positive prices, valid daily ranges and positive whole-share volume. A provider disagreement can still be a valid observation. An internally impossible bar stops processing.
 
 Use one runner per checkout. It invalidates the previous manifest before file checks, validates a pending manifest, then publishes latest_report_manifest.json by rename after the selected stages succeed. Ignore pending files and orphaned CSVs. Standalone producer runs bypass this final publication gate.
+
+## Data lineage and corrections
+
+```mermaid
+flowchart TD
+  A[Raw CSV] --> B{Headers and dates}
+  B -->|reject| C[Quarantine]
+  B -->|accept| D[Validated version]
+  D --> E[NSE equity checks]
+  D --> F[Optional S3 archive]
+  G[Yahoo staged CSV] --> H[Yahoo checks]
+  E --> I[Reconcile by date and symbol]
+  H --> I
+  I --> J[Validate four reports]
+  J --> K[Publish manifest]
+  K --> L[Optional PostgreSQL history]
+```
+
+A batch with quarantined files exits unsuccessfully. Every DATE1 must agree with the filename. Fix the input and rerun. Unchanged local copies are skipped. A changed file with the same name first archives the previous valid bytes under validated/revisions by SHA-256. Restage the affected dates and rerun reconciliation. The S3 uploader still skips existing keys, so a local correction does not replace a remote object. Keep raw inputs immutable during a run and review differences before distribution.
+
+### Optional PostgreSQL 16
+
+After a successful pipeline run in this checkout, use a dedicated empty local database with libpq connection settings (PGHOST, PGDATABASE and PGUSER). Keep credentials outside the repository. The offline demo deletes its own temporary outputs. To reproduce the warehouse demo, use a fresh disposable checkout with the Python dependencies above.
+
+```powershell
+python -m pip install "psycopg[binary]==3.3.11"
+python -c "from scripts.demo import make_data, Path; make_data(Path.cwd())"
+python scripts/run_reconciliation_pipeline.py --nse-input valid.csv --yahoo-input other_staged.csv
+python scripts/load_warehouse.py
+python scripts/load_warehouse.py
+psql -c "SELECT * FROM reconciliation.daily_quality ORDER BY trading_date"
+```
+
+The first load inserts 100 observations and replay inserts zero. The loader checks four report hashes and commits one transaction. Identical batches are deduplicated by lineage and ordered detail rows. An unseen correction appends a version. The current view selects the highest batch ID per key. Load corrections serially in authoritative order. Old unseen data can supersede a newer price if loaded out of order. Missing keys do not delete prior observations. Reinstating an earlier identical batch requires an explicit revision policy. JSONB preserves source evidence at the cost of storage and whole-batch memory. For SQL rollback tests, run `psql -v ON_ERROR_STOP=1 -f sql/warehouse.sql -f sql/test_warehouse.sql` against an empty test database.
+
+### Benchmark
+
+`python scripts/benchmark.py --runs 3` measures subprocess startup, CSV reads, both gates, reconciliation, report validation and publication. Fixture setup and unit tests are excluded. Every output key and label is checked. On Linux with Python 3.12.16 and pandas 2.2.3, three 100-key runs took 4.5897, 3.7474 and 3.8943 seconds. The median was 3.8943 seconds. The timing includes interpreter startup. Measure larger windows before choosing another execution engine.
 
 ## Historical baseline
 

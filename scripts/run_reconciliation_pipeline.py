@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import argparse
+import hashlib
+import json
 import subprocess
 import sys
 import time
@@ -117,6 +119,14 @@ def run_step(
     return elapsed_seconds
 
 
+def fingerprint(path):
+    with path.open("rb") as stream:
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
+
+
 def main() -> None:
     args = parse_args()
     report_manifest = DEFAULT_REPORT_MANIFEST
@@ -144,6 +154,9 @@ def main() -> None:
 
 
 
+    sources = {"nse": nse_input, "yahoo": yahoo_input,
+               "mapping": BASE_DIR / "config/yfinance_symbol_map.csv"}
+    inputs = {key: fingerprint(path) for key, path in sources.items()}
     python_executable = sys.executable
 
     steps: list[
@@ -269,6 +282,13 @@ def main() -> None:
             )
         )
 
+    if any(fingerprint(path) != inputs[key] for key, path in sources.items()):
+        raise RuntimeError("Inputs changed during reconciliation")
+    manifest = json.loads(pending.read_text(encoding="utf-8"))
+    reports = {key: fingerprint(Path(manifest[key]))
+               for key in ("detail", "summary", "by_symbol", "by_field")}
+    manifest["lineage"] = {"contract": "nse-yahoo-v1", "inputs": inputs, "reports": reports}
+    pending.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     pending.replace(report_manifest)
     total_duration = (
         time.perf_counter()

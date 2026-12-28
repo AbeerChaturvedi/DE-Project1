@@ -14,3 +14,34 @@ jobs:
       - run: python -m pip install pandas==2.2.3 numpy==2.3.5
       - run: python -m unittest discover -s tests -v
       - run: python scripts/demo.py
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports:
+          - 127.0.0.1:5432:5432
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pandas==2.2.3 numpy==2.3.5 'psycopg[binary]==3.3.11'
+      - run: psql -v ON_ERROR_STOP=1 -f sql/warehouse.sql -f sql/test_warehouse.sql
+      - name: Load twice and verify daily aggregates
+        run: |
+          python -c 'from scripts.demo import make_data, Path; make_data(Path.cwd())'
+          python scripts/run_reconciliation_pipeline.py --nse-input valid.csv --yahoo-input other_staged.csv
+          python scripts/load_warehouse.py
+          python scripts/load_warehouse.py | grep 'Committed 0 observations'
+          test "$(psql -Atc 'SELECT count(*), sum(keys), sum(exceptions) FROM reconciliation.daily_quality')" = '10|100|30'
