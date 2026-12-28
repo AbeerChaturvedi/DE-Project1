@@ -119,6 +119,10 @@ def run_step(
 
 def main() -> None:
     args = parse_args()
+    report_manifest = DEFAULT_REPORT_MANIFEST
+    report_manifest.unlink(missing_ok=True)
+    pending = report_manifest.with_suffix(".pending.json")
+    pending.unlink(missing_ok=True)
 
     nse_input = resolve_project_path(
         args.nse_input
@@ -138,10 +142,7 @@ def main() -> None:
             f"Staged Yahoo Finance input not found: {yahoo_input}"
         )
 
-    report_manifest = DEFAULT_REPORT_MANIFEST
 
-    if report_manifest.exists():
-        report_manifest.unlink()
 
     python_executable = sys.executable
 
@@ -188,7 +189,7 @@ def main() -> None:
                 "--yahoo-input",
                 str(yahoo_input),
                 "--report-manifest",
-                str(report_manifest),
+                str(pending),
             ],
         ),
         (
@@ -201,7 +202,7 @@ def main() -> None:
                     / "check_reconciliation_quality.py"
                 ),
                 "--report-manifest",
-                str(report_manifest),
+                str(pending),
             ],
         ),
     ]
@@ -268,6 +269,7 @@ def main() -> None:
             )
         )
 
+    pending.replace(report_manifest)
     total_duration = (
         time.perf_counter()
         - pipeline_started_at

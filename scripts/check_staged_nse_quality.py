@@ -154,15 +154,39 @@ def main():
 
     print(f"Reading staged file: {input_path}")
 
-    df = pd.read_csv(input_path)
+    df = pd.read_csv(input_path, dtype={"SYMBOL": "string", "trading_date": "string"})
 
     missing_columns = check_required_columns(df)
 
     if missing_columns:
         raise ValueError(f"Missing required columns: {missing_columns}")
 
+    if df.empty:
+        raise SystemExit("NSE quality check failed. Staged file is empty.")
+
+    if not df["trading_date"].str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", na=False).all():
+        raise SystemExit("NSE quality check failed. Expected YYYY-MM-DD dates.")
     print_basic_summary(df)
+    numeric = ["OPEN_PRICE", "HIGH_PRICE", "LOW_PRICE", "CLOSE_PRICE", "TTL_TRD_QNTY"]
+    for column in numeric:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+
     print_null_summary(df)
+    required = df[REQUIRED_COLUMNS]
+    if required.isna().any().any():
+        raise SystemExit("NSE quality check failed. Missing or invalid required value.")
+    if df[numeric].isin([float("inf"), float("-inf")]).any().any():
+        raise SystemExit("NSE quality check failed. A numeric value is infinite.")
+    for column in ("SYMBOL", "SERIES", "source_file", "source"):
+        if df[column].astype("string").str.strip().eq("").any():
+            raise SystemExit(f"NSE quality check failed. Blank value in {column}.")
+
+    if not df["SERIES"].eq("EQ").all() or not df["source"].eq("NSE_BHAVCOPY").all():
+        raise SystemExit("NSE quality check failed. Expected NSE_BHAVCOPY equity rows.")
+    if not df["SYMBOL"].eq(df["SYMBOL"].str.strip().str.upper()).all():
+        raise SystemExit("NSE quality check failed. Expected canonical symbols.")
+    if df[numeric[:-1]].le(0).any().any() or df["TTL_TRD_QNTY"].mod(1).ne(0).any():
+        raise SystemExit("NSE quality check failed. Expected positive prices and integral volume.")
     duplicate_rows = check_duplicate_symbol_date(df)
     bad_high_low, bad_open, bad_close = check_ohlc_rules(df)
     bad_volume = check_volume_rules(df)
@@ -173,6 +197,10 @@ def main():
     print(f"OPEN_PRICE outside HIGH/LOW rows: {len(bad_open)}")
     print(f"CLOSE_PRICE outside HIGH/LOW rows: {len(bad_close)}")
     print(f"Rows with TTL_TRD_QNTY <= 0: {len(bad_volume)}")
+
+    violations = (duplicate_rows, bad_high_low, bad_open, bad_close, bad_volume)
+    if any(not rows.empty for rows in violations):
+        raise SystemExit("NSE quality check failed. Review the summary above.")
 
 
 if __name__ == "__main__":

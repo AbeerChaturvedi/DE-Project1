@@ -1,5 +1,23 @@
 # Market Data Reconciliation Pipeline - NSE and yfinance
 
+## Offline demo
+
+From the repository root in a clean Python 3.12 environment, run
+
+```powershell
+python -m pip install pandas==2.2.3 numpy==2.3.5
+python -m unittest discover -s tests -v
+python scripts/demo.py
+```
+
+The demo uses a temporary directory and synthetic prices. No AWS account, provider login or private files are needed. It checks 100 symbol/date keys, compares all four reports byte for byte on replay, then exercises missing input and a close above the daily high. The 24 original tests are supplemented by nine staged NSE tests.
+
+The staged contract requires canonical uppercase symbols, ISO dates, EQ rows, finite positive prices, valid daily ranges and positive whole-share volume. A provider disagreement can still be a valid observation. An internally impossible bar stops processing.
+
+Use one runner per checkout. It invalidates the previous manifest before file checks, validates a pending manifest, then publishes latest_report_manifest.json by rename after the selected stages succeed. Ignore pending files and orphaned CSVs. Standalone producer runs bypass this final publication gate.
+
+## Historical baseline
+
 🚧 **Work in progress** - The controlled pandas reconciliation V1 is complete. Scaling, warehouse modelling, orchestration, and production deployment remain future phases.
 
 This project builds a validation-first market-data pipeline for Indian equity data. It ingests, validates, stages, quality-checks, and reconciles official NSE Bhavcopy data against independently delivered Yahoo Finance data downloaded through yfinance.
@@ -238,7 +256,7 @@ The local pipeline runner executes the final controlled workflow in this order:
 
 The runner stops immediately when a stage returns a non-zero exit code.
 
-The runner accepts configurable staged NSE and Yahoo inputs. During reconciliation, Stage 3 writes the exact generated report paths to `staged/reconciliation/latest_report_manifest.json`. Stage 4 reads this manifest so that it validates the reports produced by the current run instead of accidentally checking stale reports from an earlier date window.
+The runner accepts configurable staged NSE and Yahoo inputs. During reconciliation, Stage 3 writes the generated paths to a pending manifest. Stage 4 reads this manifest so that it validates the reports produced by the current run instead of accidentally checking stale reports from an earlier date window.
 
 ## Validation Workflow
 
@@ -1478,10 +1496,10 @@ During the run:
 - Stage 1 validates the selected NSE staged file;
 - Stage 2 validates the selected Yahoo staged file;
 - Stage 3 reconciles those same selected files;
-- Stage 3 writes the exact four generated report paths to `staged/reconciliation/latest_report_manifest.json`;
+- Stage 3 writes the four report paths to a pending manifest;
 - Stage 4 reads that same manifest;
 - Stage 4 validates the exact outputs generated during Stage 3;
-- Stage 5 runs the 24 reconciliation tests unless `--skip-tests` is supplied.
+- Stage 5 runs the reconciliation and staged NSE tests unless `--skip-tests` is supplied.
 
 This prevents the reconciliation quality gate from accidentally validating fixed or stale reports from a previous date window.
 
