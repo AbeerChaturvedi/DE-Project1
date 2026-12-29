@@ -97,9 +97,9 @@ def non_negative_float(value: str) -> float:
 
     parsed_value = float(value)
 
-    if parsed_value < 0:
+    if not np.isfinite(parsed_value) or parsed_value < 0:
         raise argparse.ArgumentTypeError(
-            "Tolerance values must be zero or greater."
+            "Tolerance values must be finite and zero or greater."
         )
 
     return parsed_value

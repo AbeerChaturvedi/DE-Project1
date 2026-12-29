@@ -1,5 +1,73 @@
 # Market Data Reconciliation Pipeline - NSE and yfinance
 
+## Offline demo
+
+From the repository root in a clean Python 3.12 environment, run
+
+```powershell
+python -m pip install pandas==2.2.3 numpy==2.3.5
+python -m unittest discover -s tests -v
+python scripts/demo.py
+```
+
+The demo uses a temporary directory and synthetic prices. No AWS account, provider login or private files are needed. It checks 100 symbol/date keys, compares all four reports byte for byte on replay, then exercises missing input and a close above the daily high. The 24 original tests are supplemented by nine staged NSE tests, seven input tests one snapshot test and five operations tests.
+
+The staged contract requires canonical uppercase symbols, ISO dates, EQ rows, finite positive prices, valid daily ranges and positive whole-share volume. A provider disagreement can still be a valid observation. An internally impossible bar stops processing.
+
+The runner acquires a nonblocking OS file lock before touching reports. Use one runner per checkout. It invalidates the previous manifest before file checks, validates a pending manifest, then publishes latest_report_manifest.json by rename after the selected stages succeed. Ignore pending files and orphaned CSVs. Standalone producer runs bypass this final publication gate.
+
+## Data lineage and corrections
+
+```mermaid
+flowchart TD
+  A[Raw CSV] --> B{Headers and dates}
+  B -->|reject| C[Quarantine]
+  B -->|accept| D[Validated version]
+  D --> E[NSE equity checks]
+  D --> F[Optional S3 archive]
+  G[Yahoo staged CSV] --> H[Yahoo checks]
+  E --> I[Reconcile by date and symbol]
+  H --> I
+  I --> J[Validate four reports]
+  J --> K[Publish manifest]
+  K --> L[Optional PostgreSQL history]
+```
+
+A batch with quarantined files exits unsuccessfully. Every DATE1 must agree with the filename. Fix the input and rerun. Unchanged local copies are skipped. A changed file with the same name first archives the previous valid bytes under validated/revisions by SHA-256. Restage the affected dates and rerun reconciliation. Canonical S3 keys stay immutable. Use the separate revision prefix for reviewed corrections. Keep raw inputs immutable during a run and review differences before distribution.
+
+### Optional PostgreSQL 16
+
+After a successful pipeline run in this checkout, use a dedicated empty local database with libpq connection settings (PGHOST, PGDATABASE and PGUSER). Keep credentials outside the repository. The offline demo deletes its own temporary outputs. To reproduce the warehouse demo, use a fresh disposable checkout with the Python dependencies above.
+
+```powershell
+python -m pip install "psycopg[binary]==3.3.11"
+python -c "from scripts.demo import make_data, Path; make_data(Path.cwd())"
+python scripts/run_reconciliation_pipeline.py --nse-input valid.csv --yahoo-input other_staged.csv
+python scripts/load_warehouse.py
+python scripts/load_warehouse.py
+psql -c "SELECT * FROM reconciliation.daily_quality ORDER BY trading_date"
+```
+
+The first load inserts 100 observations and replay inserts zero. The loader checks four report hashes and commits one transaction. Identical batches are deduplicated by lineage and ordered detail rows. An unseen correction appends a version. The current view selects the highest batch ID per key. Load corrections serially in authoritative order. Old unseen data can supersede a newer price if loaded out of order. Missing keys do not delete prior observations. Reinstating an earlier identical batch requires an explicit revision policy. JSONB preserves source evidence at the cost of storage and whole-batch memory. For SQL rollback tests, run `psql -v ON_ERROR_STOP=1 -f sql/warehouse.sql -f sql/test_warehouse.sql` against an empty test database.
+
+### Benchmark
+
+`python scripts/benchmark.py --runs 3` measures subprocess startup, CSV reads, both gates, reconciliation, report validation and publication. Fixture setup and unit tests are excluded. Every output key and label is checked. On Linux with Python 3.12.16 and pandas 2.2.3, three 100-key runs took 4.5897, 3.7474 and 3.8943 seconds. The median was 3.8943 seconds. The timing includes interpreter startup. Measure larger windows before choosing another execution engine.
+
+## Operational checks without credentials
+
+```powershell
+python scripts/load_bhavcopy_data.py --start-date 2026-02-02 --end-date 2026-02-03 --dry-run
+python scripts/upload_validated_to_s3.py --dry-run --limit 5
+python scripts/upload_validated_to_s3.py --dry-run --revision --limit 5
+```
+
+Downloads use inclusive bounds, local raw files and the full report endpoint for the DATE1 schema. Use repeated --exclude dates for known exchange closures. Other missing dates fail the run. The default skips existing nonempty files. --refresh archives previous bytes before replacement. Always run validation after acquisition. No automated market calendar is assumed.
+
+Live uploads require NSE_S3_BUCKET and a local profile selected by AWS_PROFILE (default project1-s3). Review costs and prefix permissions before using a real account. A dry run never initializes an AWS client. The optional --after cursor is an exact filename in a stable lexicographic listing. Advance only after success. Restart the scan when backfilling earlier files. --revision writes under validated/nse_revisions with date partitions and a SHA-256 directory. It leaves the original object intact. Publication uses conditional writes. Failed uploads return nonzero so the same batch can be retried. The archive has no automatic promotion to a current price.
+
+## Historical baseline
+
 🚧 **Work in progress** - The controlled pandas reconciliation V1 is complete. Scaling, warehouse modelling, orchestration, and production deployment remain future phases.
 
 This project builds a validation-first market-data pipeline for Indian equity data. It ingests, validates, stages, quality-checks, and reconciles official NSE Bhavcopy data against independently delivered Yahoo Finance data downloaded through yfinance.
@@ -238,7 +306,7 @@ The local pipeline runner executes the final controlled workflow in this order:
 
 The runner stops immediately when a stage returns a non-zero exit code.
 
-The runner accepts configurable staged NSE and Yahoo inputs. During reconciliation, Stage 3 writes the exact generated report paths to `staged/reconciliation/latest_report_manifest.json`. Stage 4 reads this manifest so that it validates the reports produced by the current run instead of accidentally checking stale reports from an earlier date window.
+The runner accepts configurable staged NSE and Yahoo inputs. During reconciliation, Stage 3 writes the generated paths to a pending manifest. Stage 4 reads this manifest so that it validates the reports produced by the current run instead of accidentally checking stale reports from an earlier date window.
 
 ## Validation Workflow
 
@@ -1478,10 +1546,10 @@ During the run:
 - Stage 1 validates the selected NSE staged file;
 - Stage 2 validates the selected Yahoo staged file;
 - Stage 3 reconciles those same selected files;
-- Stage 3 writes the exact four generated report paths to `staged/reconciliation/latest_report_manifest.json`;
+- Stage 3 writes the four report paths to a pending manifest;
 - Stage 4 reads that same manifest;
 - Stage 4 validates the exact outputs generated during Stage 3;
-- Stage 5 runs the 24 reconciliation tests unless `--skip-tests` is supplied.
+- Stage 5 runs the reconciliation and staged NSE tests unless `--skip-tests` is supplied.
 
 This prevents the reconciliation quality gate from accidentally validating fixed or stale reports from a previous date window.
 

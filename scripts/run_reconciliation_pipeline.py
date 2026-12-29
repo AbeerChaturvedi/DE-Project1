@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import argparse
+from contextlib import contextmanager
+import hashlib
+import json
 import subprocess
 import sys
 import time
@@ -117,8 +120,43 @@ def run_step(
     return elapsed_seconds
 
 
+def fingerprint(path):
+    with path.open("rb") as stream:
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
+
+
+@contextmanager
+def exclusive_run(directory):
+    """Hold a non-blocking OS lock before touching a published manifest."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".pipeline.lock").open("a+b") as handle:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Cannot acquire the reconciliation writer lock") from exc
+        yield  # Closing the handle also releases the OS lock after a failure.
+
+
 def main() -> None:
     args = parse_args()
+    with exclusive_run(DEFAULT_REPORT_MANIFEST.parent):
+        execute(args)
+
+
+def execute(args) -> None:
+    report_manifest = DEFAULT_REPORT_MANIFEST
+    report_manifest.unlink(missing_ok=True)
+    pending = report_manifest.with_suffix(".pending.json")
+    pending.unlink(missing_ok=True)
 
     nse_input = resolve_project_path(
         args.nse_input
@@ -138,11 +176,11 @@ def main() -> None:
             f"Staged Yahoo Finance input not found: {yahoo_input}"
         )
 
-    report_manifest = DEFAULT_REPORT_MANIFEST
 
-    if report_manifest.exists():
-        report_manifest.unlink()
 
+    sources = {"nse": nse_input, "yahoo": yahoo_input,
+               "mapping": BASE_DIR / "config/yfinance_symbol_map.csv"}
+    inputs = {key: fingerprint(path) for key, path in sources.items()}
     python_executable = sys.executable
 
     steps: list[
@@ -188,7 +226,7 @@ def main() -> None:
                 "--yahoo-input",
                 str(yahoo_input),
                 "--report-manifest",
-                str(report_manifest),
+                str(pending),
             ],
         ),
         (
@@ -201,7 +239,7 @@ def main() -> None:
                     / "check_reconciliation_quality.py"
                 ),
                 "--report-manifest",
-                str(report_manifest),
+                str(pending),
             ],
         ),
     ]
@@ -268,6 +306,14 @@ def main() -> None:
             )
         )
 
+    if any(fingerprint(path) != inputs[key] for key, path in sources.items()):
+        raise RuntimeError("Inputs changed during reconciliation")
+    manifest = json.loads(pending.read_text(encoding="utf-8"))
+    reports = {key: fingerprint(Path(manifest[key]))
+               for key in ("detail", "summary", "by_symbol", "by_field")}
+    manifest["lineage"] = {"contract": "nse-yahoo-v1", "inputs": inputs, "reports": reports}
+    pending.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    pending.replace(report_manifest)
     total_duration = (
         time.perf_counter()
         - pipeline_started_at
