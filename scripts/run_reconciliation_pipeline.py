@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import subprocess
@@ -127,8 +128,31 @@ def fingerprint(path):
         return digest.hexdigest()
 
 
+@contextmanager
+def exclusive_run(directory):
+    """Hold a non-blocking OS lock before touching a published manifest."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".pipeline.lock").open("a+b") as handle:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Cannot acquire the reconciliation writer lock") from exc
+        yield  # Closing the handle also releases the OS lock after a failure.
+
+
 def main() -> None:
     args = parse_args()
+    with exclusive_run(DEFAULT_REPORT_MANIFEST.parent):
+        execute(args)
+
+
+def execute(args) -> None:
     report_manifest = DEFAULT_REPORT_MANIFEST
     report_manifest.unlink(missing_ok=True)
     pending = report_manifest.with_suffix(".pending.json")
